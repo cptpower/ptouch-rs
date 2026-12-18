@@ -103,6 +103,27 @@ impl TextEffect {
     }
 }
 
+/// Rendered text layer along with its descender overhang below the last
+/// baseline, used for optical vertical centering.
+pub(crate) struct RenderedText {
+    pub(crate) layer: RasterLayer,
+    pub(crate) descender_px: u32,
+}
+
+/// Compute the top Y offset inside `available_h` for vertically centered text.
+///
+/// Shifts the tight ink bitmap downward by half of `descender_px` so the
+/// cap-to-baseline body stays centered instead of being pushed upward by
+/// descenders (e.g. `Д`, `Ц`, `Щ`, `g`, `y`), while clamping to prevent
+/// clipping when `content_h <= available_h`.
+pub(crate) fn centered_vertical_top(available_h: u32, content_h: u32, descender_px: u32) -> i64 {
+    let remaining = i64::from(available_h) - i64::from(content_h);
+    if remaining <= 0 {
+        return remaining / 2;
+    }
+    ((remaining + i64::from(descender_px)) / 2).clamp(0, remaining)
+}
+
 /// Text renderer backed by cosmic-text.
 pub struct TextRenderer {
     font_system: FontSystem,
@@ -157,6 +178,29 @@ impl TextRenderer {
         styles: &[crate::styled_text::StyleSpan],
         base_size_pt: f32,
     ) -> Result<LabelBitmap> {
+        self.render_unbounded_styled_measured(
+            text,
+            font_name,
+            font_size_px,
+            align,
+            line_spacing,
+            styles,
+            base_size_pt,
+        )
+        .map(|(bitmap, _)| bitmap)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_unbounded_styled_measured(
+        &mut self,
+        text: &str,
+        font_name: &str,
+        font_size_px: f32,
+        align: TextAlign,
+        line_spacing: f32,
+        styles: &[crate::styled_text::StyleSpan],
+        base_size_pt: f32,
+    ) -> Result<(LabelBitmap, u32)> {
         validate_line_spacing(line_spacing)?;
         crate::styled_text::validate_spans(text, styles)?;
         if !font_size_px.is_finite() || font_size_px <= 0.0 || font_size_px > 4096.0 {
@@ -165,7 +209,7 @@ impl TextRenderer {
             ));
         }
         if text.trim().is_empty() {
-            return Ok(LabelBitmap::new(1, 1));
+            return Ok((LabelBitmap::new(1, 1), 0));
         }
         let family = if font_name.is_empty() {
             Family::SansSerif
@@ -261,11 +305,33 @@ impl TextRenderer {
         );
         let Some((left, top, right, bottom)) = bounds else {
             if font_size_px < 4.0 {
-                return Ok(LabelBitmap::new(1, 1));
+                return Ok((LabelBitmap::new(1, 1), 0));
             }
             return Err(RenderError::Text(
                 "no visible glyphs; select an installed font".into(),
             ));
+        };
+        let last_run = buffer
+            .layout_runs()
+            .filter(|run| !run.text.trim().is_empty())
+            .max_by(|a, b| a.line_y.total_cmp(&b.line_y));
+        let descender_px = match last_run {
+            Some(run)
+                if run.line_y.is_finite()
+                    && run
+                        .text
+                        .chars()
+                        .any(|c| c.is_alphabetic() && !is_ideographic(c)) =>
+            {
+                let baseline_y = run.line_y.round() as i32;
+                if top < baseline_y && bottom > baseline_y {
+                    let body = baseline_y - top;
+                    (bottom - baseline_y).min(body / 2) as u32
+                } else {
+                    0
+                }
+            }
+            _ => 0,
         };
         let width = (right - left) as u32;
         let height = (bottom - top) as u32;
@@ -289,7 +355,7 @@ impl TextRenderer {
                 }
             },
         );
-        Ok(bitmap)
+        Ok((bitmap, descender_px))
     }
 
     /// Render styled text with optional upright vertical column layout and
@@ -306,21 +372,22 @@ impl TextRenderer {
         base_size_pt: f32,
         vertical: bool,
         effect: TextEffect,
-    ) -> Result<RasterLayer> {
-        let base = if vertical {
-            self.render_unbounded_vertical(
-                text,
-                font_name,
-                font_size_px,
-                align,
-                line_spacing,
-                styles,
-                base_size_pt,
-            )?
-        } else if styles.is_empty() {
-            self.render_unbounded(text, font_name, font_size_px, align, line_spacing)?
+    ) -> Result<RenderedText> {
+        let (base, descender_px) = if vertical {
+            (
+                self.render_unbounded_vertical(
+                    text,
+                    font_name,
+                    font_size_px,
+                    align,
+                    line_spacing,
+                    styles,
+                    base_size_pt,
+                )?,
+                0,
+            )
         } else {
-            self.render_unbounded_styled(
+            self.render_unbounded_styled_measured(
                 text,
                 font_name,
                 font_size_px,
@@ -330,7 +397,18 @@ impl TextRenderer {
                 base_size_pt,
             )?
         };
-        apply_text_effect(base, font_size_px, effect)
+        let layer = apply_text_effect(base, font_size_px, effect)?;
+        // An inverted plaque is a solid rectangle that should itself be
+        // centered in the frame rather than shifted by glyph descenders.
+        let descender_px = if effect == TextEffect::Invert {
+            0
+        } else {
+            descender_px
+        };
+        Ok(RenderedText {
+            layer,
+            descender_px,
+        })
     }
 
     /// Render upright vertical text: characters flow top-to-bottom within each
@@ -620,6 +698,21 @@ impl TextRenderer {
 
         Ok(bitmap)
     }
+}
+
+/// CJK ideographs and syllabaries occupy a full em-box whose bottom sits below
+/// the Latin alphabetic baseline; they do not have alphabetic descenders.
+fn is_ideographic(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2FA1F
+    )
 }
 
 fn should_rotate_vertical_punctuation(grapheme: &str) -> bool {
@@ -945,7 +1038,8 @@ mod tests {
                 false,
                 TextEffect::None,
             )
-            .unwrap();
+            .unwrap()
+            .layer;
         let vert = renderer
             .render_unbounded_styled_with_options(
                 "ABCD",
@@ -958,7 +1052,8 @@ mod tests {
                 true,
                 TextEffect::None,
             )
-            .unwrap();
+            .unwrap()
+            .layer;
         assert!(
             vert.ink.height() > horiz.ink.height() * 2,
             "vertical single line must be much taller than horizontal"
@@ -982,7 +1077,8 @@ mod tests {
                 true,
                 TextEffect::None,
             )
-            .unwrap();
+            .unwrap()
+            .layer;
         let ink = &two_cols.ink;
         let half_x = ink.width() / 2;
         let left_ink: u32 = (0..ink.height())
@@ -1012,7 +1108,8 @@ mod tests {
                 false,
                 TextEffect::None,
             )
-            .unwrap();
+            .unwrap()
+            .layer;
         let outline = renderer
             .render_unbounded_styled_with_options(
                 "HI",
@@ -1025,7 +1122,8 @@ mod tests {
                 false,
                 TextEffect::Outline,
             )
-            .unwrap();
+            .unwrap()
+            .layer;
         let shadow = renderer
             .render_unbounded_styled_with_options(
                 "HI",
@@ -1038,7 +1136,8 @@ mod tests {
                 false,
                 TextEffect::Shadow,
             )
-            .unwrap();
+            .unwrap()
+            .layer;
         let outline_shadow = renderer
             .render_unbounded_styled_with_options(
                 "HI",
@@ -1051,7 +1150,8 @@ mod tests {
                 false,
                 TextEffect::OutlineShadow,
             )
-            .unwrap();
+            .unwrap()
+            .layer;
         let invert = renderer
             .render_unbounded_styled_with_options(
                 "HI",
@@ -1064,7 +1164,8 @@ mod tests {
                 false,
                 TextEffect::Invert,
             )
-            .unwrap();
+            .unwrap()
+            .layer;
 
         assert!(outline.coverage.is_none());
         assert!(outline.ink.width() > plain.ink.width());
@@ -1083,5 +1184,99 @@ mod tests {
             (0..invert.ink.height())
                 .any(|y| (0..invert.ink.width()).any(|x| !invert.ink.get_pixel(x, y)))
         );
+    }
+
+    #[test]
+    fn descender_measurement_distinguishes_alphabetic_descenders_from_cjk_and_invert() {
+        let mut cjk_renderer = TextRenderer::with_test_font();
+        let cjk = cjk_renderer
+            .render_unbounded_styled_with_options(
+                "汉字",
+                "",
+                32.0,
+                TextAlign::Left,
+                1.2,
+                &[],
+                12.0,
+                false,
+                TextEffect::None,
+            )
+            .unwrap();
+        let cjk_punct = cjk_renderer
+            .render_unbounded_styled_with_options(
+                "。",
+                "",
+                32.0,
+                TextAlign::Left,
+                1.2,
+                &[],
+                12.0,
+                false,
+                TextEffect::None,
+            )
+            .unwrap();
+        assert_eq!(cjk.descender_px, 0);
+        assert_eq!(cjk_punct.descender_px, 0);
+
+        let mut sys = TextRenderer::new();
+        let Ok(caps_only) = sys.render_unbounded_styled_with_options(
+            "AH",
+            "",
+            32.0,
+            TextAlign::Left,
+            1.2,
+            &[],
+            12.0,
+            false,
+            TextEffect::None,
+        ) else {
+            return;
+        };
+        let with_descender = sys
+            .render_unbounded_styled_with_options(
+                "Ag",
+                "",
+                32.0,
+                TextAlign::Left,
+                1.2,
+                &[],
+                12.0,
+                false,
+                TextEffect::None,
+            )
+            .unwrap();
+        let inverted = sys
+            .render_unbounded_styled_with_options(
+                "Ag",
+                "",
+                32.0,
+                TextAlign::Left,
+                1.2,
+                &[],
+                12.0,
+                false,
+                TextEffect::Invert,
+            )
+            .unwrap();
+
+        assert_eq!(caps_only.descender_px, 0);
+        assert!(
+            with_descender.descender_px > 0,
+            "alphabetic descender must be measured"
+        );
+        assert_eq!(inverted.descender_px, 0);
+    }
+
+    #[test]
+    fn centered_vertical_top_balances_descenders_without_clipping() {
+        // Without descender: standard centering.
+        assert_eq!(centered_vertical_top(64, 50, 0), 7);
+        // With descender and room: shifts down by half descender so body is centered.
+        // content_h=56 (body=48, descender=8) in 64 -> top=8, baseline=56, bottom=64.
+        assert_eq!(centered_vertical_top(64, 56, 8), 8);
+        // Tight fit: clamped to remaining so bottom never exceeds available_h.
+        assert_eq!(centered_vertical_top(64, 62, 8), 2);
+        // Oversized content: falls back to centered overflow.
+        assert_eq!(centered_vertical_top(64, 70, 8), -3);
     }
 }

@@ -1326,8 +1326,11 @@ fn render_box(
     } else {
         &normalized
     };
-    let mut render = |size: f32| -> Result<(RasterLayer, u32, u32)> {
-        let source = renderer.render_unbounded_styled_with_options(
+    let norm_rot = ((rotation % 360.0) + 360.0) % 360.0;
+    let unrotated = norm_rot.abs() < 0.5 || (norm_rot - 360.0).abs() < 0.5;
+    let balance_descender = vertical_align == VerticalAlign::Center && unrotated;
+    let mut render = |size: f32| -> Result<(RasterLayer, u32, u32, u32)> {
+        let rendered = renderer.render_unbounded_styled_with_options(
             content,
             font_name,
             size,
@@ -1338,6 +1341,7 @@ fn render_box(
             vertical,
             effect,
         )?;
+        let source = rendered.layer;
         let rotated = RasterLayer {
             ink: checked_rotate(&source.ink, rotation)?,
             coverage: source
@@ -1346,9 +1350,22 @@ fn render_box(
                 .map(|mask| checked_rotate(mask, rotation))
                 .transpose()?,
         };
-        Ok((rotated, source.ink.width(), source.ink.height()))
+        Ok((
+            rotated,
+            source.ink.width(),
+            source.ink.height(),
+            rendered.descender_px,
+        ))
     };
-    let (layer, source_width, source_height) = if let Some(size) = font_size_pt {
+    let fits = |candidate: &(RasterLayer, u32, u32, u32)| {
+        let effective_h =
+            candidate
+                .0
+                .height()
+                .saturating_add(if balance_descender { candidate.3 } else { 0 });
+        candidate.0.width() <= width && effective_h <= available_h
+    };
+    let (layer, source_width, source_height, descender_px) = if let Some(size) = font_size_pt {
         render(size * f32::from(dpi) / 72.0)?
     } else {
         // Search actual shaped and rotated glyph bounds, including fallback
@@ -1361,9 +1378,7 @@ fn render_box(
         // that an em-based estimate is an upper bound for every character.
         loop {
             match render(high) {
-                Ok(candidate)
-                    if candidate.0.width() <= width && candidate.0.height() <= available_h =>
-                {
+                Ok(candidate) if fits(&candidate) => {
                     low = high;
                     best = candidate;
                     if high == 4096.0 {
@@ -1378,9 +1393,7 @@ fn render_box(
         for _ in 0..12 {
             let size = (low + high) / 2.0;
             match render(size) {
-                Ok(candidate)
-                    if candidate.0.width() <= width && candidate.0.height() <= available_h =>
-                {
+                Ok(candidate) if fits(&candidate) => {
                     low = size;
                     best = candidate;
                 }
@@ -1408,7 +1421,11 @@ fn render_box(
     let top = i64::from(margin)
         + match vertical_align {
             VerticalAlign::Top => 0,
-            VerticalAlign::Center => remaining_y / 2,
+            VerticalAlign::Center => crate::text::centered_vertical_top(
+                available_h,
+                text.height(),
+                if unrotated { descender_px } else { 0 },
+            ),
             VerticalAlign::Bottom => remaining_y,
         };
     // Limit the blit to the inset area so clipping respects font_margin too.
@@ -1422,9 +1439,15 @@ fn render_box(
         blit(&mut cov_frame, &cov_inset, 0, i64::from(margin));
         cov_frame
     });
+    let optical_balance = if balance_descender && font_size_pt.is_none() {
+        descender_px
+    } else {
+        0
+    };
+    let optical_height = source_height as f32 + optical_balance as f32 + margin as f32 * 2.0;
     let center = [
         left as f32 + text.width() as f32 / 2.0,
-        top as f32 + text.height() as f32 / 2.0,
+        top as f32 + (text.height() as f32 - optical_balance as f32) / 2.0,
     ];
     Ok((
         RasterLayer {
@@ -1433,17 +1456,12 @@ fn render_box(
         },
         clipped,
         LocalContent {
-            corners: content_corners(
-                source_width as f32,
-                source_height as f32 + margin as f32 * 2.0,
-                rotation,
-                center,
-            ),
+            corners: content_corners(source_width as f32, optical_height, rotation, center),
             width: source_width as f32,
-            // The independent box will apply the font margin in its own local
-            // axes. Include that inset when freezing the fitted glyph size,
-            // otherwise pinning would deduct the same margin a second time.
-            height: source_height as f32 + margin as f32 * 2.0,
+            // The independent box will apply the font margin (and any descender
+            // balance) in its own local axes. Include them when freezing the
+            // fitted glyph size, otherwise pinning would deduct them twice.
+            height: optical_height,
             center,
         },
     ))
@@ -3001,5 +3019,92 @@ mod tests {
                 baseline = Some(pixels);
             }
         }
+    }
+
+    #[test]
+    fn centered_text_with_descenders_keeps_cap_body_centered_and_pins_idempotently() {
+        let mut sys = TextRenderer::new();
+        let frame = TextBox {
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 30.0,
+            height_mm: 9.0,
+            vertical_align: VerticalAlign::Center,
+            ..TextBox::default()
+        };
+        let make_doc = |text: &str, vertical_align: VerticalAlign| {
+            let mut f = frame.clone();
+            f.vertical_align = vertical_align;
+            let item = object(
+                ObjectContent::Text {
+                    content: text.into(),
+                    font_size: None,
+                    line_spacing: crate::text::DEFAULT_LINE_SPACING,
+                    styles: Vec::new(),
+                    align: TextAlign::Left,
+                    vertical: false,
+                    effect: crate::text::TextEffect::None,
+                },
+                f,
+            );
+            let mut doc = document(vec![item]);
+            doc.version = 3;
+            doc
+        };
+
+        // In "HHH g", the leftmost columns belong solely to "HHH" (no descender),
+        // while "g" has a descender on the right. Centering must keep the top
+        // margin of "HHH" balanced with the bottom margin below "HHH".
+        let doc = make_doc("HHH g", VerticalAlign::Center);
+        let Ok(rendered) = render_document(&doc, 64, 180, &mut sys) else {
+            return;
+        };
+        assert!(rendered.diagnostics.is_empty());
+        let bmp = rendered.bitmap.as_ref().unwrap();
+        let h = bmp.height();
+        let probe_w = bmp.width() / 3;
+        let mut h_top = h;
+        let mut h_bottom = 0;
+        for y in 0..h {
+            if (0..probe_w).any(|x| bmp.get_pixel(x, y)) {
+                h_top = h_top.min(y);
+                h_bottom = h_bottom.max(y);
+            }
+        }
+        assert!(h_top < h_bottom);
+        let top_margin = i64::from(h_top);
+        let bottom_margin = i64::from(h - 1 - h_bottom);
+        assert!(
+            (top_margin - bottom_margin).abs() <= 2,
+            "cap body should be vertically centered despite descender: top_margin={top_margin}, bottom_margin={bottom_margin}"
+        );
+
+        // Pinning the fitted edit box must remain idempotent with descenders.
+        let before_ink = ink_bounds(bmp);
+        let mut pinned = doc.clone();
+        pinned.version = 4;
+        pinned.elements[0].as_object_mut().unwrap().content_box =
+            Some(rendered.content_bounds[0].edit_box.clone());
+        let after = render_document(&pinned, 64, 180, &mut sys).unwrap();
+        assert!(after.diagnostics.is_empty());
+        let after_ink = ink_bounds(after.bitmap.as_ref().unwrap());
+        assert!(
+            (i64::from(before_ink.3 - before_ink.1) - i64::from(after_ink.3 - after_ink.1)).abs()
+                <= 2,
+            "pinning descender text changed height: {before_ink:?} -> {after_ink:?}"
+        );
+
+        // Top and Bottom alignments must remain flush with the frame edges.
+        let top_bmp = render_document(&make_doc("HHH g", VerticalAlign::Top), 64, 180, &mut sys)
+            .unwrap()
+            .bitmap
+            .unwrap();
+        assert_eq!(ink_bounds(&top_bmp).1, 0);
+        let bottom_bmp =
+            render_document(&make_doc("HHH g", VerticalAlign::Bottom), 64, 180, &mut sys)
+                .unwrap()
+                .bitmap
+                .unwrap();
+        assert!(bottom_bmp.height() - ink_bounds(&bottom_bmp).3 <= 1);
     }
 }

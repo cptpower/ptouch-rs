@@ -199,29 +199,40 @@ pub fn resolve_object(
         } else {
             &normalized
         };
+        let balance_descender = object.frame.vertical_align == crate::layout::VerticalAlign::Center;
         let mut render = |size| {
-            renderer
-                .render_unbounded_styled_with_options(
-                    text,
-                    font_name,
-                    size,
-                    *align,
-                    *line_spacing,
-                    render_styles,
-                    base_size,
-                    *vertical,
-                    *effect,
-                )
-                .map(|layer| layer.ink)
+            renderer.render_unbounded_styled_with_options(
+                text,
+                font_name,
+                size,
+                *align,
+                *line_spacing,
+                render_styles,
+                base_size,
+                *vertical,
+                *effect,
+            )
+        };
+        let fits = |candidate: &crate::text::RenderedText| {
+            let effective_h = candidate
+                .layer
+                .ink
+                .height()
+                .saturating_add(if balance_descender {
+                    candidate.descender_px
+                } else {
+                    0
+                });
+            f64::from(effective_h) <= target_h
         };
         let ink = if let Some(size) = font_size {
-            render(*size * f32::from(design_dpi) / 72.0)?
+            render(*size * f32::from(design_dpi) / 72.0)?.layer.ink
         } else {
             let (mut lo, mut hi) = (1.0_f32, (target_h as f32 * 4.0).clamp(4.0, 4096.0));
             let mut best = render(lo)?;
             while hi < 4096.0 {
                 match render(hi) {
-                    Ok(candidate) if f64::from(candidate.height()) <= target_h => {
+                    Ok(candidate) if fits(&candidate) => {
                         lo = hi;
                         best = candidate;
                         hi = (hi * 2.0).min(4096.0);
@@ -232,7 +243,7 @@ pub fn resolve_object(
             for _ in 0..16 {
                 let mid = (lo + hi) / 2.0;
                 match render(mid) {
-                    Ok(candidate) if f64::from(candidate.height()) <= target_h => {
+                    Ok(candidate) if fits(&candidate) => {
                         lo = mid;
                         best = candidate;
                     }
@@ -240,7 +251,7 @@ pub fn resolve_object(
                     Err(e) => return Err(e),
                 }
             }
-            best
+            best.layer.ink
         };
         // One design dot avoids hinting/edge quantization clipping at
         // the next output DPI, while keeping the edit box near ink.
@@ -255,7 +266,7 @@ pub fn resolve_object(
                     if dpi == design_dpi {
                         continue;
                     }
-                    let measured = render(*size * f32::from(dpi) / 72.0)?;
+                    let measured = render(*size * f32::from(dpi) / 72.0)?.layer.ink;
                     let inset = border.inset_pixels(dpi)?;
                     let ppm = f64::from(dpi) / 25.4;
                     content.width_mm = content

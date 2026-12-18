@@ -552,21 +552,27 @@ impl TableData {
             let rendered = render_cell_text(cell, inner_w, inner_h, dpi, font_name, renderer)?;
             let dx = match cell.align {
                 TextAlign::Left => 0i64,
-                TextAlign::Center => (i64::from(inner_w) - i64::from(rendered.ink.width())) / 2,
-                TextAlign::Right => i64::from(inner_w) - i64::from(rendered.ink.width()),
+                TextAlign::Center => {
+                    (i64::from(inner_w) - i64::from(rendered.layer.ink.width())) / 2
+                }
+                TextAlign::Right => i64::from(inner_w) - i64::from(rendered.layer.ink.width()),
             };
             let dy = match cell.vertical_align {
                 VerticalAlign::Top => 0i64,
-                VerticalAlign::Center => {
-                    (i64::from(inner_h) - i64::from(rendered.ink.height())) / 2
+                VerticalAlign::Center => crate::text::centered_vertical_top(
+                    inner_h,
+                    rendered.layer.ink.height(),
+                    rendered.descender_px,
+                ),
+                VerticalAlign::Bottom => {
+                    i64::from(inner_h) - i64::from(rendered.layer.ink.height())
                 }
-                VerticalAlign::Bottom => i64::from(inner_h) - i64::from(rendered.ink.height()),
             };
 
             blit_clipped(
                 &mut ink,
-                &rendered.ink,
-                rendered.coverage.as_ref(),
+                &rendered.layer.ink,
+                rendered.layer.coverage.as_ref(),
                 inner_x,
                 inner_y,
                 inner_w,
@@ -658,7 +664,7 @@ fn render_cell_text(
     dpi: u16,
     font_name: &str,
     renderer: &mut TextRenderer,
-) -> Result<RasterLayer> {
+) -> Result<crate::text::RenderedText> {
     let normalized: Vec<StyleSpan> = if cell.font_size.is_none() && !cell.styles.is_empty() {
         styled_text::style_regions(&cell.content, &cell.styles)
             .into_iter()
@@ -703,15 +709,26 @@ fn render_cell_text(
     if let Some(size_pt) = cell.font_size {
         return render(size_pt * f32::from(dpi) / 72.0);
     }
+    let balance_descender = cell.vertical_align == VerticalAlign::Center;
+    let fits = |candidate: &crate::text::RenderedText| {
+        let effective_h = candidate
+            .layer
+            .ink
+            .height()
+            .saturating_add(if balance_descender {
+                candidate.descender_px
+            } else {
+                0
+            });
+        candidate.layer.ink.width() <= cell_w && effective_h <= cell_h
+    };
     let mut low = 1.0_f32;
     let mut high = (cell_w.max(cell_h) as f32 * 2.0).min(2048.0);
     let mut best = render(low)?;
     for _ in 0..11 {
         let mid = (low + high) / 2.0;
         match render(mid) {
-            Ok(candidate)
-                if candidate.ink.width() <= cell_w && candidate.ink.height() <= cell_h =>
-            {
+            Ok(candidate) if fits(&candidate) => {
                 low = mid;
                 best = candidate;
             }
