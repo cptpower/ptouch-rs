@@ -1,0 +1,78 @@
+# Шаблон этикетки: QR-код слева + текст DIN Condensed Bold справа (12 мм лента, 180 dpi).
+# Высота 9.0 мм (64 px на PT-P300BT).
+# quiet_zone = false, т.к. у 12 мм ленты уже есть ~1.5 мм пустого поля сверху и снизу;
+# справа от QR задан зазор gap_mm = 2.0 мм.
+#
+# Примеры использования:
+#   ./target/release/ptouch print --layout qr-din-condensed-bold.ptl --set qr="https://example.com/42" --set text="КОРОБКА 42" -w 64 -o preview_qr.png
+#   ./target/release/ptouch print --layout qr-din-condensed-bold.ptl --set qr="https://example.com/42" --set text=$'ДОКУМЕНТЫ\nКОРОБКА 42' --bluetooth 98:6E:E8:47:E0:5F
+
+version = 15
+tape_width_mm = 12
+dpi = 180
+font_name = "DIN Condensed"
+font_margin = 0
+
+[[elements]]
+type = "object"
+rotation = 0.0
+
+[elements.frame]
+width_mm = 9.0
+height_mm = 9.0
+position = "absolute"
+x_mm = 0.0
+y_mm = 0.0
+vertical_align = "center"
+
+[elements.content_box]
+width_mm = 9.0
+height_mm = 9.0
+offset_x_mm = 0.0
+offset_y_mm = 0.0
+
+[elements.content]
+type = "barcode"
+
+[elements.content.spec]
+symbology = "qr_code"
+data = "{{qr}}"
+human_readable = false
+quiet_zone = false
+ecc_level = "low"
+
+[[elements]]
+type = "object"
+rotation = 0.0
+
+[elements.frame]
+width_mm = 40.0
+height_mm = 9.0
+position = "relative"
+gap_mm = 2.0
+x_mm = 0.0
+y_mm = 0.0
+vertical_align = "center"
+
+[elements.layout]
+placement = "flow"
+width = "content"
+constrain = true
+padding_mm = 0.0
+
+[elements.content_box]
+width_mm = 40.0
+height_mm = 9.0
+offset_x_mm = 0.0
+offset_y_mm = 0.0
+
+[elements.content]
+type = "text"
+content = "{{text}}"
+align = "left"
+
+[[elements.content.styles]]
+start = 0
+end = 8
+[elements.content.styles.style]
+bold = true

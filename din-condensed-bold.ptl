@@ -1,0 +1,49 @@
+# Шаблон этикетки со шрифтом DIN Condensed Bold (12 мм лента, 180 dpi).
+# Высота 9.0 мм подходит и для PT-P300BT (64 точки = 9.03 мм), и для USB-принтеров (76 точек).
+# Ширина подстраивается автоматически под длину текста (width = "content").
+#
+# Примеры использования:
+#   ./target/release/ptouch print --layout din-condensed-bold.ptl --set text="98:6E:E8:47:E0:5F" -w 64 -o preview.png
+#   ./target/release/ptouch print --layout din-condensed-bold.ptl --set text="98:6E:E8:47:E0:5F"
+#   ./target/release/ptouch print --layout din-condensed-bold.ptl --bluetooth AA:BB:CC:DD:EE:FF --set text="98:6E:E8:47:E0:5F"
+
+version = 7
+tape_width_mm = 12
+dpi = 180
+font_name = "DIN Condensed"
+font_margin = 0
+
+[[elements]]
+type = "object"
+rotation = 0.0
+
+[elements.frame]
+width_mm = 40.0
+height_mm = 9.0
+position = "absolute"
+x_mm = 0.0
+y_mm = 0.0
+vertical_align = "center"
+
+[elements.layout]
+placement = "flow"
+width = "content"
+constrain = true
+padding_mm = 0.0
+
+[elements.content_box]
+width_mm = 40.0
+height_mm = 9.0
+offset_x_mm = 0.0
+offset_y_mm = 0.0
+
+[elements.content]
+type = "text"
+content = "{{text}}"
+align = "center"
+
+[[elements.content.styles]]
+start = 0
+end = 8
+[elements.content.styles.style]
+bold = true
