@@ -111,6 +111,14 @@ mod tests {
         assert_eq!(job[8], [0x1a]);
     }
     #[test]
+    fn chain_job_uses_chain_mode_and_form_feed() {
+        let mut line = vec![0; 16];
+        line[5] = 0x40;
+        let job = build_print_job(&[vec![0; 16], line], &ready(), true).unwrap();
+        assert_eq!(job[2], [0x1b, 0x69, 0x4b, 0]);
+        assert_eq!(job[8], [0x0c]);
+    }
+    #[test]
     fn invalid_jobs_are_rejected_before_sending() {
         assert!(build_print_job(&[], &ready(), false).is_err());
         assert!(build_print_job(&[vec![0; 8]], &ready(), false).is_err());

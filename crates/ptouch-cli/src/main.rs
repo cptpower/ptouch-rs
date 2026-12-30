@@ -413,7 +413,7 @@ impl PrintDevice for CliDevice {
         match self {
             Self::Usb(device) => device.print_raster(lines, chain_print, precut, quality),
             #[cfg(target_os = "macos")]
-            Self::Bluetooth(device) => device.print_raster(lines),
+            Self::Bluetooth(device) => device.print_raster_chain(lines, chain_print),
         }
     }
 }
@@ -986,11 +986,6 @@ fn validate_bluetooth_print_options(args: &PrintArgs) -> Result<(), PtouchError>
     if args.bluetooth.is_none() {
         return Ok(());
     }
-    if args.chain {
-        return Err(PtouchError::UnsupportedOperation(
-            "--chain is not supported by PT-P300BT",
-        ));
-    }
     if args.precut {
         return Err(PtouchError::UnsupportedOperation(
             "--precut is not supported by PT-P300BT, which has a manual cutter",
@@ -1148,8 +1143,7 @@ fn emit_batch(
     mut device: Option<&mut impl PrintDevice>,
 ) -> Result<usize, Box<dyn std::error::Error>> {
     let mut labels = labels.peekable();
-    let chain_rows =
-        args.output.is_none() && device.as_ref().is_some_and(|dev| !dev.is_bluetooth());
+    let chain_rows = args.output.is_none() && device.is_some();
     let mut count = 0;
 
     while let Some(label) = labels.next() {
@@ -1404,7 +1398,7 @@ fn print_to_device(
         // Chain intermediate copies (no cut between copies), and intermediate
         // CSV rows (no cut between labels in a batch).
         // Very last copy of the very last row: chain only if user requested --chain.
-        let chain_print = !dev.is_bluetooth() && (args.chain || !is_last);
+        let chain_print = args.chain || !is_last;
 
         debug!(
             "Printing copy {}/{} ({} raster lines, chain={})",
@@ -2361,7 +2355,7 @@ mod tests {
 
     #[test]
     fn bluetooth_rejects_unimplemented_print_options_before_connecting() {
-        for option in ["--chain", "--precut", "--quality=high"] {
+        for option in ["--precut", "--quality=high"] {
             let cli = Cli::try_parse_from([
                 "ptouch",
                 "print",
@@ -2561,7 +2555,8 @@ mod tests {
             (2, "1", false, false, vec![0x0c, 0x1a]),
             (2, "2", false, false, vec![0x0c, 0x0c, 0x0c, 0x1a]),
             (2, "2", true, false, vec![0x0c; 4]),
-            (2, "2", false, true, vec![0x1a; 4]),
+            (2, "2", true, true, vec![0x0c; 4]),
+            (2, "2", false, true, vec![0x0c, 0x0c, 0x0c, 0x1a]),
         ] {
             let mut args = batch_args(&["--copies", copies]);
             args.chain = chain;
@@ -2600,7 +2595,7 @@ mod tests {
 
     #[test]
     fn batch_errors_respect_explicit_chain_and_bluetooth() {
-        for (chain, bluetooth, expected) in [(true, false, vec![0x0c]), (false, true, vec![0x1a])] {
+        for (chain, bluetooth, expected) in [(true, false, vec![0x0c]), (true, true, vec![0x0c])] {
             let mut args = batch_args(&[]);
             args.chain = chain;
             let mut printer = RecordingPrinter {

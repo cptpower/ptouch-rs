@@ -111,13 +111,23 @@ impl BluetoothDevice {
     /// operation. A failed job is never automatically resubmitted.
     /// The PT-P300BT has a manual cutter.
     pub fn print_raster(&mut self, lines: &[Vec<u8>]) -> Result<()> {
+        self.print_raster_chain(lines, false)
+    }
+    /// Print one label, optionally skipping the final feed so subsequent labels
+    /// can be chained on the same strip (saving the ~25 mm printhead-to-cutter gap).
+    ///
+    /// Rejects unverified tape widths and marks outside the printable area.
+    /// Phase changes do not indicate completion; errors and timeouts fail the
+    /// operation. A failed job is never automatically resubmitted.
+    /// The PT-P300BT has a manual cutter.
+    pub fn print_raster_chain(&mut self, lines: &[Vec<u8>], chain_print: bool) -> Result<()> {
         if !self.session.is_initialized() {
             return Err(PtouchError::NotInitialized);
         }
         // Refresh readiness and media before constructing a new job.
         self.session.query_status()?;
         self.session
-            .print_raster(lines, false, false, PrintQuality::Standard)
+            .print_raster(lines, chain_print, false, PrintQuality::Standard)
     }
     /// Close the RFCOMM channel and its exclusively owned baseband connection.
     ///
