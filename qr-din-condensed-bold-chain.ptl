@@ -1,0 +1,97 @@
+# Шаблон этикетки для режима --chain (Homebox + PT-P300BT):
+# QR-код слева + текст DIN Condensed Bold справа + нативный пустой хвост 5.0 мм
+# (~35 px при 180 dpi) для удобного реза ножницами между этикетками в цепочке.
+#
+# Используется автоматически командой `hb-label --chain`.
+
+version = 15
+tape_width_mm = 12
+dpi = 180
+font_name = "DIN Condensed"
+font_margin = 0
+
+[[elements]]
+type = "object"
+rotation = 0.0
+
+[elements.frame]
+width_mm = 9.0
+height_mm = 9.0
+position = "absolute"
+x_mm = 0.0
+y_mm = 0.0
+vertical_align = "center"
+
+[elements.content_box]
+width_mm = 9.0
+height_mm = 9.0
+offset_x_mm = 0.0
+offset_y_mm = 0.0
+
+[elements.content]
+type = "barcode"
+
+[elements.content.spec]
+symbology = "qr_code"
+data = "{{qr}}"
+human_readable = false
+quiet_zone = false
+ecc_level = "low"
+
+[[elements]]
+type = "object"
+rotation = 0.0
+
+[elements.frame]
+width_mm = 40.0
+height_mm = 9.0
+position = "relative"
+gap_mm = 2.0
+x_mm = 0.0
+y_mm = 0.0
+vertical_align = "center"
+
+[elements.layout]
+placement = "flow"
+width = "content"
+constrain = true
+padding_mm = 0.0
+
+[elements.content_box]
+width_mm = 40.0
+height_mm = 9.0
+offset_x_mm = 0.0
+offset_y_mm = 0.0
+
+[elements.content]
+type = "text"
+content = "{{text}}"
+align = "left"
+
+[[elements.content.styles]]
+start = 0
+end = 8
+[elements.content.styles.style]
+bold = true
+
+[[elements]]
+type = "object"
+rotation = 0.0
+
+[elements.frame]
+width_mm = 5.0
+height_mm = 9.0
+position = "relative"
+gap_mm = 0.0
+x_mm = 0.0
+y_mm = 0.0
+vertical_align = "center"
+
+[elements.content_box]
+width_mm = 5.0
+height_mm = 9.0
+offset_x_mm = 0.0
+offset_y_mm = 0.0
+
+[elements.content]
+type = "padding"
